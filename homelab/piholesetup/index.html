@@ -3,52 +3,120 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Self-Hosting Pi-hole with Docker on Linux</title>
-  <!-- Links to the style.css in your root directory -->
+  <title>Self-Hosting Pi-hole with Docker on Linux | Ty Montgomery</title>
   <link rel="stylesheet" href="../../style.css">
+  <style>
+    /* Write-up specific styles matching your :root theme */
+    .meta {
+      color: var(--muted);
+      font-size: 0.95rem;
+      margin-top: 8px;
+      letter-spacing: 0.04em;
+    }
+    .tag {
+      display: inline-block;
+      color: var(--red);
+      font-family: Cinzel, serif;
+      font-size: 0.85rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+    pre {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--purple);
+      border-radius: 8px;
+      padding: 16px 20px;
+      overflow-x: auto;
+      color: var(--text);
+      font-size: 0.92rem;
+      margin: 16px 0;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #f5e08a;
+    }
+    pre code {
+      color: var(--text);
+    }
+    .screenshot {
+      width: 100%;
+      height: auto;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      margin: 18px 0;
+      display: block;
+      transition: 0.25s;
+    }
+    .screenshot:hover {
+      border-color: var(--gold);
+      box-shadow: 0 0 22px rgba(224, 16, 47, 0.25);
+    }
+    .callout {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--gold);
+      border-radius: 8px;
+      padding: 16px 20px;
+      margin: 16px 0;
+      color: var(--muted);
+    }
+    .callout strong {
+      color: var(--gold);
+    }
+    ul, ol {
+      color: var(--text);
+      padding-left: 22px;
+    }
+    li {
+      margin-bottom: 10px;
+    }
+  </style>
 </head>
 <body>
 
-  <header>
-    <nav>
-      <a href="../../index.html">Home</a> |
-      <a href="../../blog.html">Blog</a>
-    </nav>
-    <h1>Self-Hosting Pi-hole with Docker on Linux</h1>
-    <p><em>Deploying a local network-level ad and tracker blocker using Docker Compose on Linux Mint / Ubuntu.</em></p>
-  </header>
+  <nav>
+    <a href="../../index.html">Profile</a>
+    <a href="../../blog.html" class="active">Blog</a>
+  </nav>
 
   <main>
+    <header class="hero">
+      <div class="tag">Homelab</div>
+      <h1>Self-Hosting Pi-hole with Docker on Linux</h1>
+      <p class="tagline">Deploying a local DNS sinkhole with Docker Compose and resolving systemd-resolved conflicts on Linux Mint.</p>
+      <p class="meta">December 1, 2026</p>
+    </header>
+
     <section>
       <h2>Prerequisites</h2>
       <ul>
-        <li>A Debian or Ubuntu-based Linux machine (tested on Linux Mint <code>zena</code> / Ubuntu 24.04).</li>
+        <li>A Debian or Ubuntu-based Linux machine (tested on Linux Mint <code>zena</code> / Ubuntu <code>noble</code> 24.04).</li>
         <li>Terminal access with <code>sudo</code> privileges.</li>
       </ul>
     </section>
 
     <section>
       <h2>Step 1: Install Docker &amp; Docker Compose</h2>
-      <p>First, remove any conflicting third-party Docker repository sources, update your package index, and install <code>docker.io</code> along with <code>docker-compose-v2</code>:</p>
+      <p>First, clean up any conflicting third-party Docker repository files, update the package index, and install <code>docker.io</code> alongside <code>docker-compose-v2</code> from the official repositories:</p>
       <pre><code>sudo rm -f /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc
 sudo apt update &amp;&amp; sudo apt install -y docker.io docker-compose-v2</code></pre>
-      <figure>
-        <img src="photos/image1.png" alt="Installing Docker and Docker Compose in the terminal" style="max-width: 100%; height: auto;">
-        <figcaption>Installing Docker and Docker Compose packages via apt.</figcaption>
-      </figure>
+      <img class="screenshot" src="photos/image1.png" alt="Installing Docker and Docker Compose in the terminal">
 
-      <p>Next, add your user account to the <code>docker</code> group and verify that the Docker daemon is active and running:</p>
+      <p>Add your user account to the <code>docker</code> group so you can manage containers, then verify the installation and service status:</p>
       <pre><code>sudo usermod -aG docker $USER &amp;&amp; docker --version
 systemctl status docker</code></pre>
-      <figure>
-        <img src="photos/image2.png" alt="Checking Docker version and systemd service status" style="max-width: 100%; height: auto;">
-        <figcaption>Confirming Docker version 29.1.3 and active service status.</figcaption>
-      </figure>
+      <p>Confirm that <code>docker.service</code> shows <code>Active: active (running)</code> before continuing.</p>
+      <img class="screenshot" src="photos/image2.png" alt="Verifying Docker service status">
     </section>
 
     <section>
-      <h2>Step 2: Create the Pi-hole Docker Compose File</h2>
-      <p>Create a dedicated directory for Pi-hole and generate a <code>docker-compose.yml</code> file. In this configuration, ports <code>53</code> (DNS) and <code>8080</code> (Web UI) are bound to <code>127.0.0.1</code> so Pi-hole protects the local host without exposing ports externally.</p>
+      <h2>Step 2: Create the Pi-hole Docker Compose Configuration</h2>
+      <p>Create a dedicated directory for Pi-hole and generate a <code>docker-compose.yml</code> file inside it:</p>
+      <div class="callout">
+        <strong>Note:</strong> Ports <code>53</code> (DNS) and <code>8080</code> (Web UI) are bound to <code>127.0.0.1</code> for local host protection. To serve other devices on your LAN, remove <code>127.0.0.1:</code> from the port mappings.
+      </div>
       <pre><code>mkdir -p ~/pihole &amp;&amp; cd ~/pihole
 
 cat &lt;&lt; 'EOF' &gt; docker-compose.yml
@@ -69,60 +137,66 @@ services:
     restart: unless-stopped
 EOF</code></pre>
 
-      <p>Verify the contents of your new compose file:</p>
+      <p>Verify the file contents:</p>
       <pre><code>cat docker-compose.yml</code></pre>
-      <figure>
-        <img src="photos/image3.png" alt="Creating and verifying docker-compose.yml" style="max-width: 100%; height: auto;">
-        <figcaption>Writing and verifying the Pi-hole Docker Compose configuration.</figcaption>
-      </figure>
+      <img class="screenshot" src="photos/image3.png" alt="Creating and verifying docker-compose.yml">
     </section>
 
     <section>
       <h2>Step 3: Pull &amp; Start the Pi-hole Container</h2>
-      <p>Pull the latest Pi-hole image and start the container in detached mode:</p>
+      <p>Launch the Pi-hole container in detached mode (<code>-d</code>):</p>
       <pre><code>sudo docker compose up -d</code></pre>
-      <figure>
-        <img src="photos/image4.png" alt="Pulling Pi-hole Docker image and starting container" style="max-width: 100%; height: auto;">
-        <figcaption>Pulling image layers and starting the Pi-hole container.</figcaption>
-      </figure>
+      <img class="screenshot" src="photos/image4.png" alt="Pulling and starting the Pi-hole container">
 
-      <p>Verify that the web admin interface is responding locally on port <code>8080</code> (you should see an <code>HTTP/1.1 308 Permanent Redirect</code> to <code>/admin/</code>):</p>
+      <p>Verify that the web admin interface is responding locally on port <code>8080</code>:</p>
       <pre><code>curl -I http://127.0.0</code></pre>
-      <figure>
-        <img src="photos/image5.png" alt="Testing HTTP response from Pi-hole admin interface" style="max-width: 100%; height: auto;">
-        <figcaption>Confirming the Pi-hole web server responds on port 8080.</figcaption>
-      </figure>
+      <p>You should receive an <code>HTTP/1.1 308 Permanent Redirect</code> pointing to <code>/admin/</code>.</p>
+      <img class="screenshot" src="photos/image5.png" alt="Checking Pi-hole admin interface response">
     </section>
 
     <section>
       <h2>Step 4: Configure Host DNS (<code>systemd-resolved</code>)</h2>
-      <p>Ubuntu and Linux Mint run <code>systemd-resolved</code> as a local stub listener on port <code>53</code> by default. To route your machine's DNS traffic through Pi-hole on <code>127.0.0.1</code>, disable the stub listener and point the resolver to localhost:</p>
-      <pre><code>sudo mkdir -p /etc/systemd/resolved.conf.d
-echo -e "[Resolve]\nDNS=127.0.0.1\nDNSStubListener=no" | sudo tee /etc/systemd/resolved.conf.d/pihole.conf
-
-sudo ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+      <p>Ubuntu and Linux Mint run <code>systemd-resolved</code> by default as a local stub listener on port <code>53</code>, which conflicts with Pi-hole or prevents the host OS from routing DNS queries through it.</p>
+      <ol>
+        <li>
+          <p>Disable the <code>DNSStubListener</code> and point the system resolver to <code>127.0.0.1</code>:</p>
+          <pre><code>sudo mkdir -p /etc/systemd/resolved.conf.d
+echo -e "[Resolve]\nDNS=127.0.0.1\nDNSStubListener=no" | sudo tee /etc/systemd/resolved.conf.d/pihole.conf</code></pre>
+        </li>
+        <li>
+          <p>Symlink <code>/etc/resolv.conf</code> to the updated systemd resolver file and restart the service:</p>
+          <pre><code>sudo ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
 sudo systemctl restart systemd-resolved</code></pre>
+        </li>
+      </ol>
     </section>
 
     <section>
-      <h2>Step 5: Verify DNS Blocking &amp; Access the Dashboard</h2>
-      <p>Test that Pi-hole is actively intercepting DNS lookups and blocking known ad/tracking domains by returning <code>0.0.0.0</code>:</p>
+      <h2>Step 5: Verify DNS Blocking &amp; Web Dashboard</h2>
+      <p>Test that Pi-hole is actively intercepting DNS requests and sinking known ad and tracking domains to <code>0.0.0.0</code>:</p>
       <pre><code>nslookup doubleclick.net</code></pre>
-      <figure>
-        <img src="photos/image6.png" alt="Configuring systemd-resolved and verifying with nslookup" style="max-width: 100%; height: auto;">
-        <figcaption>Updating systemd-resolved and confirming <code>doubleclick.net</code> resolves to <code>0.0.0.0</code>.</figcaption>
-      </figure>
 
-      <p>Finally, open your browser and go to <code>http://127.0.0/</code> to log in and view your live query stats and blocklists.</p>
-      <figure>
-        <img src="photos/image7.png" alt="Pi-hole Admin Dashboard showing blocked queries" style="max-width: 100%; height: auto;">
-        <figcaption>Pi-hole web dashboard actively blocking DNS queries.</figcaption>
-      </figure>
+      <p><strong>Expected Output:</strong></p>
+      <pre><code>Server:		127.0.0.1
+Address:	127.0.0.1#53
+
+Name:	doubleclick.net
+Address: 0.0.0.0
+Name:	doubleclick.net
+Address: ::</code></pre>
+      <img class="screenshot" src="photos/image6.png" alt="Configuring systemd-resolved and testing nslookup">
+
+      <p>Finally, open your browser and navigate to <code>http://127.0.0/</code> to log in with the password set in <code>docker-compose.yml</code> and monitor blocked queries in real time.</p>
+      <img class="screenshot" src="photos/image7.png" alt="Pi-hole Admin Dashboard">
     </section>
+
+    <div class="btns">
+      <a href="../../blog.html" class="btn">← Back to Blog</a>
+    </div>
   </main>
 
   <footer>
-    <p><a href="../../blog.html">&larr; Back to Blog</a></p>
+    &copy; Ty Montgomery
   </footer>
 
 </body>
