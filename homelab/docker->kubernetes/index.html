@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Moving my self-hosted Pi-hole deployment from Docker Compose to a single-node K3s Kubernetes cluster, with persistent storage and DNS validation.">
+  <title>Migrating Pi-hole from Docker to Kubernetes | Ty Montgomery</title>
+  <link rel="stylesheet" href="../../style.css">
+  <style>
+    .meta { color:var(--muted); font-size:.95rem; margin-top:8px; letter-spacing:.04em; }
+    .tag { display:inline-block; color:var(--red); font-family:Cinzel,serif; font-size:.85rem; letter-spacing:.1em; text-transform:uppercase; }
+    pre { background:var(--card); border:1px solid var(--line); border-left:3px solid var(--purple); border-radius:8px; padding:16px 20px; overflow-x:auto; color:var(--text); font-size:.9rem; margin:16px 0; }
+    code { font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; color:#f5e08a; }
+    pre code { color:var(--text); }
+    .screenshot { width:100%; height:auto; border-radius:8px; border:1px solid var(--line); margin:18px 0 6px; display:block; }
+    figure { margin:22px 0 28px; }
+    figcaption { color:var(--muted); font-size:.88rem; }
+    .callout { background:var(--card); border:1px solid var(--line); border-left:3px solid var(--gold); border-radius:8px; padding:16px 20px; margin:16px 0; color:var(--muted); }
+    .callout strong { color:var(--gold); }
+    ul,ol { color:var(--text); padding-left:22px; }
+    li { margin-bottom:10px; }
+    p { margin:12px 0; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="../../index.html">Profile</a>
+    <a href="../../blog.html" class="active">Blog</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <div class="tag">Homelab</div>
+      <h1>Migrating Pi-hole from Docker to Kubernetes</h1>
+      <p class="tagline">Moving my network-wide DNS blocker into a single-node K3s cluster while keeping its existing configuration persistent.</p>
+      <p class="meta">December 20, 2026 · Linux · Docker · Kubernetes · Pi-hole</p>
+    </header>
+
+    <section>
+      <h2>Why I Made the Switch</h2>
+      <p>My homelab started with Pi-hole running as a Docker Compose service on Linux Mint. That was a straightforward way to get a DNS sinkhole running, but I wanted to learn how Kubernetes handles application deployment, storage, and recovery. Rather than start with a new application, I chose Pi-hole so I could migrate a service I already understood.</p>
+      <p>This was a learning-focused migration on a single laptop, not a production high-availability cluster. I used K3s, a lightweight Kubernetes distribution, and kept the existing Pi-hole data directory on the host.</p>
+      <figure>
+        <img class="screenshot" src="photos/01-docker-baseline.png" alt="Original Pi-hole Docker container and Docker version information">
+        <figcaption>The original Docker Compose deployment was healthy before the migration.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>1. Preparing the K3s Environment</h2>
+      <p>I installed K3s on the Linux Mint laptop and checked that the service was running. The cluster came up as a single-node setup: the laptop acted as both the control plane and the worker node. I verified the node with <code>kubectl get nodes -o wide</code> and checked the system pods before moving Pi-hole.</p>
+      <figure>
+        <img class="screenshot" src="photos/02-k3s-service-started.png" alt="K3s systemd service running">
+        <figcaption>K3s running as a systemd service.</figcaption>
+      </figure>
+      <figure>
+        <img class="screenshot" src="photos/03-k3s-node-and-pods.png" alt="Kubernetes node ready and cluster pods running">
+        <figcaption>The laptop registered as a Ready control-plane node, with the core cluster pods running.</figcaption>
+      </figure>
+      <p>The cluster also had the default local-path storage class and Traefik components installed by the K3s setup. For this Pi-hole migration, I focused on the workload and its persistent data rather than adding an Ingress layer.</p>
+    </section>
+
+    <section>
+      <h2>2. Backing Up the Existing Pi-hole Data</h2>
+      <p>Before changing the deployment, I created a compressed archive of the existing <code>etc-pihole</code> directory. This directory contained the Pi-hole configuration and state that I wanted to preserve. I checked that the archive existed and tested it with <code>tar -tzf</code> before proceeding.</p>
+      <pre><code>mkdir -p ~/homelab-b
+sudo tar -czvf ~/homelab-b/pihole-backup.tar.gz \
+  -C ~/pihole etc-pihole
+
+# Verify that the archive can be read
+tar -tzf ~/homelab-b/pihole-backup.tar.gz &gt; /dev/null \
+  &amp;&amp; echo "Backup is valid"</code></pre>
+      <figure>
+        <img class="screenshot" src="photos/05-backup-verified.webp" alt="Pi-hole backup archive and tar integrity check">
+        <figcaption>The archive was present and the tar integrity check completed successfully.</figcaption>
+      </figure>
+      <div class="callout">
+        <strong>Important:</strong> A backup is only useful if it can be read and restored. Keep a copy somewhere outside the machine as well; a hostPath volume and a backup stored on the same disk do not protect against disk failure.
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Reusing the Existing Configuration Directory</h2>
+      <p>The original Compose file mounted <code>./etc-pihole</code> into the container at <code>/etc/pihole</code>. I kept that host directory as the data source for Kubernetes. This avoided treating the new Pod's writable container filesystem as the only copy of Pi-hole's configuration.</p>
+      <figure>
+        <img class="screenshot" src="photos/04-original-compose-config.webp" alt="Docker Compose file showing Pi-hole ports, environment and persistent configuration mount">
+        <figcaption>The original Compose volume mapping that I carried forward conceptually: the host's <code>etc-pihole</code> directory mapped to <code>/etc/pihole</code>.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>4. Creating Persistent Storage</h2>
+      <p>I created a PersistentVolume (PV) and PersistentVolumeClaim (PVC) in a dedicated <code>pihole</code> namespace. The PV used a local <code>hostPath</code> pointing to the existing Pi-hole configuration directory. The claim requested 1 GiB with <code>ReadWriteOnce</code> access, and the PV reclaim policy was set to <code>Retain</code>.</p>
+      <p>In Kubernetes terms, the PV describes the storage available to the cluster, while the PVC is the application's request to use that storage. The claim became <code>Bound</code> to the volume after I applied the manifest.</p>
+      <pre><code>apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: pihole-config-pv
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: manual
+  hostPath:
+    path: /home/ty/pihole/etc-pihole
+    type: Directory
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pihole-config
+  namespace: pihole
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: manual
+  resources:
+    requests:
+      storage: 1Gi
+  volumeName: pihole-config-pv</code></pre>
+      <figure>
+        <img class="screenshot" src="photos/06-persistent-volume-claim-manifest.webp" alt="PersistentVolume and PersistentVolumeClaim manifest">
+        <figcaption>The storage manifest defines a retained local volume and a claim in the Pi-hole namespace.</figcaption>
+      </figure>
+      <figure>
+        <img class="screenshot" src="photos/07-pvc-bound.webp" alt="kubectl output showing the persistent volume and claim bound">
+        <figcaption>Both the PV and PVC reached the <code>Bound</code> state.</figcaption>
+      </figure>
+      <div class="callout">
+        <strong>Trade-off:</strong> <code>hostPath</code> is convenient for a single-node homelab, but it ties the workload to this machine and directory. It is not shared storage and does not make the application portable to another node without moving the data and updating the storage configuration.
+      </div>
+    </section>
+
+    <section>
+      <h2>5. Moving Pi-hole from Compose to a Kubernetes Deployment</h2>
+      <p>Once the storage claim was bound, I stopped the old Docker Compose container and confirmed that its host ports were no longer occupied. This was important because I did not want Docker and Kubernetes trying to provide the same DNS service at the same time.</p>
+      <figure>
+        <img class="screenshot" src="photos/08-docker-compose-stopped.webp" alt="Docker Compose Pi-hole container stopped and no matching host port listeners">
+        <figcaption>The Compose container was stopped before handing the service over to Kubernetes.</figcaption>
+      </figure>
+      <p>I then deployed Pi-hole into the <code>pihole</code> namespace and mounted the persistent claim at <code>/etc/pihole</code>. The first startup logs showed Pi-hole finding the existing gravity database and beginning its normal initialization. The logs also showed the container starting Pi-hole FTL with the capabilities it needed.</p>
+      <figure>
+        <img class="screenshot" src="photos/09-pihole-startup-logs.webp" alt="Pi-hole Kubernetes deployment startup logs">
+        <figcaption>Pi-hole recognized the existing database during startup rather than initializing an empty configuration.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>6. Testing DNS Resolution and Blocking</h2>
+      <p>After the Pod started, I queried the local DNS listener directly with <code>dig</code>. A normal domain query returned an address, showing that DNS resolution was working. I then queried <code>doubleclick.net</code>, which Pi-hole blocked by returning <code>0.0.0.0</code>.</p>
+      <figure>
+        <img class="screenshot" src="photos/10-dns-normal-resolution.webp" alt="dig query for google.com returning a DNS answer">
+        <figcaption>A normal DNS lookup completed successfully through the local Pi-hole resolver.</figcaption>
+      </figure>
+      <figure>
+        <img class="screenshot" src="photos/11-dns-blocking-confirmed.webp" alt="dig query for doubleclick.net returning 0.0.0.0">
+        <figcaption>The test domain was sinkholed to <code>0.0.0.0</code>, confirming that blocking was active.</figcaption>
+      </figure>
+      <p>I also deleted the Pod to make Kubernetes recreate it, then repeated the DNS checks. The replacement Pod came up and the blocking result remained in place. This was a useful basic check that the configuration was not living only inside the original container instance.</p>
+      <figure>
+        <img class="screenshot" src="photos/12-dns-tests-after-pod-restart.webp" alt="DNS lookups after deleting and recreating the Pi-hole Pod">
+        <figcaption>DNS resolution and the blocking response were still present after the Pod was recreated.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>What I Learned</h2>
+      <ul>
+        <li><strong>Persistent storage needs to be planned first.</strong> Kubernetes Pods are replaceable, so important application state must live outside the container filesystem.</li>
+        <li><strong>PV and PVC solve different problems.</strong> The PV describes the storage resource; the PVC lets a workload request it.</li>
+        <li><strong>Local storage has limits.</strong> A hostPath volume works for a single-node setup, but it is coupled to the host and is not a high-availability storage solution.</li>
+        <li><strong>Migration needs a clean handoff.</strong> Stopping the old Compose container before starting the Kubernetes version avoids competing for the same service ports.</li>
+        <li><strong>Test behavior, not just Pod status.</strong> A Running Pod is encouraging, but DNS queries are what confirmed Pi-hole was actually resolving and blocking domains.</li>
+      </ul>
+      <p>This migration gave me hands-on experience with K3s, namespaces, Deployments, persistent volumes, claims, and basic workload validation. The next improvements for this homelab will be making the deployment manifests easier to reproduce, keeping backups off the host, and documenting how clients should reach the DNS service.</p>
+    </section>
+
+    <div class="btns">
+      <a href="../../blog.html" class="btn">← Back to Blog</a>
+      <a href="https://github.com/tydominicmontgomery-creator/tydominicmontgomery-creator.github.io" class="btn" target="_blank" rel="noopener">View GitHub</a>
+    </div>
+  </main>
+
+  <footer>&copy; Ty Montgomery</footer>
+</body>
+</html>
